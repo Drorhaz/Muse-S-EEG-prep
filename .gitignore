@@ -1,0 +1,6 @@
+final_outputs/
+output/
+__pycache__/
+*.egg-info/
+.DS_Store
+mindMonitor_*.csv

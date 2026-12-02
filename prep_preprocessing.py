@@ -125,24 +125,32 @@ class EEGPreprocessor:
         ))
         return raw
 
-    def run_ica(self):
+    def run_ica(self, show=True, reject_by_annotation=True):
         """
         Run ICA decomposition on the EEG data and plot components and sources.
+
+        Set reject_by_annotation=False when the BAD annotations include eye blinks:
+        ICA can only learn a blink component from data that contains blinks.
 
         Returns
         -------
         ica : mne.preprocessing.ICA
             The fitted ICA object.
         """
-        ica = ICA(n_components=4, method='fastica', random_state=42)
-        ica.fit(self.raw, reject_by_annotation=True)
-        ica.plot_components(inst=self.raw)
-        ica.plot_sources(self.raw)
-        for i in range(ica.n_components_):
-            ica.plot_properties(self.raw, picks=i)
+        # An average reference removes one degree of freedom, so with 4 Muse
+        # channels only 3 independent components exist.
+        n_eeg = len(mne.pick_types(self.raw.info, eeg=True))
+        n_comp = n_eeg - 1 if self.raw.info['custom_ref_applied'] else n_eeg
+        ica = ICA(n_components=n_comp, method='fastica', random_state=42)
+        ica.fit(self.raw, reject_by_annotation=reject_by_annotation)
+        if show:
+            ica.plot_components(inst=self.raw)
+            ica.plot_sources(self.raw)
+            for i in range(ica.n_components_):
+                ica.plot_properties(self.raw, picks=i)
         return ica
 
-    def remove_ica_comp_and_plot(self, ica, comps_to_remove):
+    def remove_ica_comp_and_plot(self, ica, comps_to_remove, show=True):
         """
         Remove selected ICA components and plot before/after comparison.
 
@@ -161,11 +169,12 @@ class EEGPreprocessor:
         ica.exclude = comps_to_remove
         raw_clean = self.raw.copy()
         ica.apply(raw_clean)
-        self.raw.plot(n_channels=4, title='Original')
-        raw_clean.plot(n_channels=4, title='After ICA cleanup')
+        if show:
+            self.raw.plot(n_channels=4, title='Original')
+            raw_clean.plot(n_channels=4, title='After ICA cleanup')
         return raw_clean
 
-    def plot_and_save_psd(self, output_dir, min_duration=1.0):
+    def plot_and_save_psd(self, output_dir, min_duration=1.0, show=True):
         """
         Plot and save the power spectral density (PSD) of the EEG data, using only segments longer than min_duration.
 
@@ -188,5 +197,6 @@ class EEGPreprocessor:
                                 average=False,
                                 show=False)
         fig.savefig(os.path.join(output_dir, 'power_spectral_density.png'))
-        fig.show()
+        if show:
+            fig.show()
         self.raw.set_annotations(original_annot) 

@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 import mne
 import os
@@ -13,19 +14,37 @@ class EEGIOHandler:
     - Saving all outputs (FIF and CSV) for a set of per-channel Raw objects
     """
     @staticmethod
-    def load_muse_csv(csv_path):
+    def load_muse_csv(csv_path, check_rate=True):
+        """
+        Load a Mind Monitor / Muse CSV export into an MNE Raw object (volts).
+
+        Rows that carry only events (blinks, jaw clenches, connection messages) are
+        dropped. The sampling rate is estimated from the timestamps and must match
+        Config.SFREQ: Mind Monitor's default "recording interval" saves one sample
+        every 0.5-1 s, which cannot be filtered or analysed as EEG.
+        """
         df = pd.read_csv(csv_path)
-        if not any(x.lower() == 'timestamp' for x in df.columns):
+        ts_col = next((c for c in df.columns if c.lower() == 'timestamp'), None)
+        if ts_col is None:
             raise ValueError("Input CSV must contain a 'TimeStamp' column.")
         curr_raw_names = [val for key, val in Config.RAW_CHANNEL_NAMES.items() if key in df.columns][0]
+        df = df.dropna(subset=curr_raw_names, how='all').reset_index(drop=True)
+
+        if check_rate:
+            dt = pd.to_datetime(df[ts_col]).diff().dt.total_seconds().to_numpy()[1:]
+            est = 1.0 / np.median(dt[dt > 0])
+            if abs(est - Config.SFREQ) > 0.1 * Config.SFREQ:
+                raise ValueError(
+                    f"Timestamps imply about {est:.1f} Hz, but the pipeline expects {Config.SFREQ} Hz. "
+                    "In Mind Monitor, set Recording Interval to 'Constant' to export raw EEG at full rate."
+                )
+
         df_eeg = df[curr_raw_names]
-        eeg_data = df_eeg.values.T * 1e-6  # Convert µV to V
-        nan_prec = eeg_data.sum() / df_eeg.shape[0]
-        print(f"Percentage of NaN values interpolated in EEG data: {nan_prec * 100:.2f}%")
-        df_clean = (df_eeg.interpolate(method='linear', axis=0).bfill().ffill())
+        nan_pct = df_eeg.isna().to_numpy().mean() * 100
+        print(f"Percentage of NaN values interpolated in EEG data: {nan_pct:.2f}%")
+        df_clean = df_eeg.interpolate(method='linear', axis=0).bfill().ffill()
         df_centered = df_clean - df_clean.mean(axis=0)
-        scale_factor = 0.488e-6  # volts per count
-        data_volts = df_centered.values * scale_factor
+        data_volts = df_centered.values * 1e-6  # Mind Monitor raw EEG is in microvolts
         info = mne.create_info(Config.CH_NAMES, Config.SFREQ, Config.CH_TYPES)
         raw = mne.io.RawArray(data_volts.T, info)
         montage = mne.channels.make_dig_montage(Config.MUSE_POSITIONS, coord_frame='head')

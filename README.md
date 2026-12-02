@@ -1,102 +1,65 @@
-# 🧠 Muse-S-EEG-prep
+# Muse-S-EEG-prep
 
-**Modular Muse-S EEG Preprocessor – Hackathon Project**
+**A modular preprocessing pipeline for 4-channel Muse S EEG: load, filter, flag artifacts, remove blinks with ICA, and extract frequency bands.**
 
----
+<p align="center">
+  <img src="docs/img/overview.png" width="100%" alt="Artifact flagging, blink removal with ICA, and an alpha peak when the eyes close">
+</p>
 
-## 🎯 Goal
+Consumer EEG headbands are cheap and easy to wear, which makes them useful for experiments outside the lab, but their signals are noisy: four dry electrodes, blinks and jaw movement, mains interference. This pipeline turns a Mind Monitor export into clean MNE data and per-band signals, with every step visible.
 
-Extract, clean, and visualize brainwave activity (Delta, Theta, Alpha, Beta, Gamma) from Muse-S EEG recordings.
+Hackathon project by Dror Hazan, Shaked Aglamaz and Mor Zada Naveh.
 
-This pipeline empowers EEG researchers and developers with a streamlined, modular process for cleaning and analyzing Muse-S data. Transparent plots and customizable filters make it ideal for experimentation, research, and hackathons.
+> The figure above comes from a **synthetic** 60-second recording (`examples/make_demo_data.py`), built so each step has something real to find: blinks at the frontal sites, a 10 Hz alpha rhythm at the temporal sites while the eyes are closed (20–40 s), two jaw clenches and 50 Hz mains noise.
 
----
+## Pipeline
 
-## 📁 Project Structure
+1. **Load** a Mind Monitor CSV, drop event-only rows, check the sampling rate, convert µV to volts, attach the Muse montage (AF7, AF8, TP9, TP10).
+2. **Filter**: 1 Hz high-pass, 50 Hz notch, 40 Hz low-pass, average reference.
+3. **Flag artifacts**: sliding-window peak-to-peak amplitude, thresholded at *n* median absolute deviations above the median, overlapping windows merged.
+4. **ICA** (FastICA): inspect components and remove eye-blink sources.
+5. **Spectrum**: power spectral density per channel, 0–50 Hz.
+6. **Bands**: delta, theta, alpha, beta and gamma signals per channel.
+7. **Export**: one `.fif` file per channel and a CSV with time, artifact labels and every band.
 
-- `prep_config.py` — All configuration and constants.
-- `prep_io.py` — `EEGIOHandler`: All input/output and export logic.
-- `prep_preprocessing.py` — `EEGPreprocessor`: Signal processing and artifact removal.
-- `prep_features.py` — Feature extraction (e.g., frequency bands).
-- `pipeline.ipynb` — Example notebook using the modular API.
-- `validation/test_utils.py` — Automated tests for core functionality.
-
----
-
-## 📥 Input
-
-- CSV exported from Mind Monitor, containing:
-  - Raw EEG channels: TP9, AF7, AF8, TP10
-  - `TimeStamp` column
-
----
-
-## 📤 Output
-
-### Visualizations
-- Raw EEG (4 subplots, 1 per channel)
-- Filtered EEG (high-pass + notch + low-pass)
-- Artifact Annotations (MAD-based threshold overlays)
-- ICA Cleanup Preview (original vs. ICA-cleaned traces)
-- Brainwave Decomposition (5-band signals per channel: Delta → Gamma)
-- Power Spectral Density (PSD, 0–50 Hz)
-
-### Files
-- `.csv` containing:
-  - Raw + filtered EEG
-  - Brainwave power per channel × band
-  - Annotation metadata
-- `.fif` MNE files for each decomposed channel
-
----
-
-## 🧪 Pipeline Overview
-
-1. **Load CSV**  
-   Clean and scale EEG signals to volts, convert to `mne.Raw` object.
-2. **Raw Plot**  
-   Visual inspection of unfiltered EEG signals.
-3. **Base Filtering**  
-   High-pass (1 Hz), Notch (50 Hz), Low-pass (40 Hz), Average referencing.
-4. **Filtered Plot**  
-   Displays cleaned EEG signals.
-5. **Artifact Annotation**  
-   Annotate high-amplitude segments using MAD threshold.
-6. **ICA Decomposition (Optional)**  
-   Detect and remove blink/heartbeat artifacts. Preview and reject ICA components interactively or manually.
-7. **Brainwave Extraction**  
-   Decompose each channel into 5 frequency bands. Store each as a new MNE Raw object.
-8. **Spectral Plotting**  
-   PSD plot across all channels (0–50 Hz). Per-channel wave decomposition plots.
-9. **Export Results**  
-   `.csv` with time, bands, and annotations. `.fif` files for in-depth EEG analysis.
-
----
-
-## 🚀 Quickstart
-
-For all usage examples and a step-by-step workflow, please see [`pipeline.ipynb`](pipeline.ipynb).
-
----
-
-## 🧪 Testing
-
-To run the automated tests, open a terminal in the project root and run:
+## Quick start
 
 ```bash
-python -m validation.test_utils
+pip install -r requirements.txt
+python examples/make_demo_data.py      # writes data/demo_muse_256hz.csv
+python scripts/make_figures.py         # runs the pipeline headless, draws docs/img/overview.png
+python -m unittest validation.test_utils
 ```
 
-This will:
-- Check that the main pipeline runs without errors on a sample CSV
-- Verify that the expected output files are created (4 FIF, 1 CSV, at least 2 PNGs)
+For the interactive, step-by-step version (Qt plots for inspecting signals and ICA components), open [`pipeline.ipynb`](pipeline.ipynb).
 
----
+```python
+from prep_preprocessing import EEGPreprocessor
+from prep_features import extract_frequency_bands
 
-## 🛠️ Built With
+pre = EEGPreprocessor("data/demo_muse_256hz.csv")
+pre.base_filtering()
+pre.annotate_dynamic_p2p(n_mads=8, win_sec=0.05, step_sec=0.01)
+ica = pre.run_ica(show=False, reject_by_annotation=False)
+bands = extract_frequency_bands(pre.raw)
+```
 
-- Python
-- MNE
-- NumPy
-- Pandas
-- Matplotlib
+## Things we learned the hard way
+
+- **Export at full rate.** Mind Monitor's default recording interval saves one sample every 0.5–1 s. That is not EEG at 256 Hz, and filtering it as if it were produces meaningless spectra. In Mind Monitor, set *Recording Interval* to **Constant**. The loader now checks the timestamps and stops with a clear message otherwise.
+- **Four channels give only three ICA components.** The average reference removes one degree of freedom, so ICA runs with three components. With so few, a blink component can also carry other activity; in the demo, removing it also removes most of the alpha rhythm. Inspect components before removing them, and compute spectra on the filtered data when that matters.
+- **Let ICA see the blinks.** The artifact step flags blinks as bad segments. Fitting ICA only on clean segments hides the very pattern it should learn, so fit with `reject_by_annotation=False` when the goal is blink removal.
+
+## Project structure
+
+| File | Role |
+|---|---|
+| `prep_config.py` | Channel names, sampling rate, electrode positions, filter and band settings |
+| `prep_io.py` | `EEGIOHandler`: CSV loading and checks, FIF and CSV export |
+| `prep_preprocessing.py` | `EEGPreprocessor`: filtering, artifact flagging, ICA, spectra |
+| `prep_features.py` | Band extraction per channel |
+| `examples/make_demo_data.py` | Synthetic Muse recording for demos and tests |
+| `scripts/make_figures.py` | Headless run that produces the figure above |
+| `validation/test_utils.py` | Tests: units, sampling-rate check, artifact flagging, ICA rank, exports |
+
+Built with Python, MNE, NumPy, pandas, SciPy and Matplotlib.

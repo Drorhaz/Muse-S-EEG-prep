@@ -1,5 +1,7 @@
 numpy
 pandas
+scipy
+scikit-learn
 mne
 matplotlib
 PyQt5
